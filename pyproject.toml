@@ -5,7 +5,7 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "climate-learn @ file:////home/kaushik/lib/climate-learn",
+    "climate-learn @ git+https://github.com/kaushikacharya/climate-learn@KA",
     "earthkit-geo>=1.2.0",
     "earthkit-utils>=1.0.4",
     "flash-attn-3>=3.0.1",
