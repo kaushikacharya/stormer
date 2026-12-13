@@ -40,7 +40,7 @@ class GlobalForecastIterativeModule(LightningModule):
         if pretrained_path.startswith("http"):
             checkpoint = torch.hub.load_state_dict_from_url(pretrained_path)
         else:
-            checkpoint = torch.load(pretrained_path, map_location=torch.device("cpu"))
+            checkpoint = torch.load(pretrained_path, map_location=torch.device("cpu"), weights_only=False) # weights_only added by KA
         print("Loading pre-trained checkpoint from: %s" % pretrained_path)
         state_dict = checkpoint["state_dict"]
         msg = self.load_state_dict(state_dict)
