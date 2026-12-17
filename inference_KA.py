@@ -119,11 +119,43 @@ inp_transform = transforms.Normalize(normalize_mean, normalize_std)
 dataset = MultiLeadtimeDataset(
     variables=variables,
     transform=inp_transform,
-    list_lead_times=[24, 72, 120, 168],  # 1, 3, 5, 7 days
+    list_lead_times=[24],# [24, 72, 120, 168],  # 1, 3, 5, 7 days
     data_freq=6,
 )
 
 inp_data, out_data_dict, _ = dataset[0]
 inp_data = inp_data.unsqueeze(0).to(device)
 out_data_dict = {k: v.unsqueeze(0).to(device) for k,v in out_data_dict.items()}
-gh = 0
+
+list_intervals = [6, 12, 24]
+out_transforms = {}
+for l in list_intervals:
+    normalize_diff_mean = dict(np.load(f"./normalization_constants/normalize_diff_mean_{l}.npz"))
+    normalize_diff_mean = np.concatenate([normalize_diff_mean[v] for v in variables], axis=0)
+    normalize_diff_std = dict(np.load(f"./normalization_constants/normalize_diff_std_{l}.npz"))
+    normalize_diff_std = np.concatenate([normalize_diff_std[v] for v in variables], axis=0)
+    # out_transforms[l] = transforms.Normalize(np.zeros_like(normalize_diff_std), normalize_diff_std)
+    out_transforms[l] = transforms.Normalize(normalize_diff_mean, normalize_diff_std)
+
+model.set_transforms(inp_transform=inp_transform, diff_transform=out_transforms)
+
+prediction_dict = {}
+for lead_time in out_data_dict.keys():
+    print(f"Processing prediction for lead time: {lead_time}")
+    st_time = time.time()
+    all_preds = []
+    for interval in list_intervals:
+        if lead_time % interval == 0:
+            steps = lead_time // interval
+            
+            with torch.no_grad():
+                pred = model.forward_validation(x=inp_data, variables=variables, interval=interval, steps=steps)
+
+            all_preds.append(pred)
+
+    # Ensemble mean
+    mean_pred = torch.stack(all_preds, dim=0).mean(dim=0)
+    prediction_dict[lead_time] = mean_pred
+
+    en_time = time.time()
+    print(f"Prediction for lead time: {lead_time} completed in {en_time - st_time} seconds")
