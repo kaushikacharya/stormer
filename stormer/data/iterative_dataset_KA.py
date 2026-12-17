@@ -8,6 +8,7 @@ import torch
 import xarray as xr
 
 from earthkit.geo.grids.array import regrid
+from pathlib import Path
 from torch.utils.data import Dataset
 
 logger = logging.getLogger(__name__)
@@ -49,18 +50,27 @@ def get_regrid_data(ds, run_time, lead_time, variables):
 
     return np.stack(x, axis=0)
 
-def get_data(ds, run_time, lead_time, variables):
+def get_data(ds, time_index, variables):
     x = []
 
     for v in variables:
         level = int(v.split("_")[-1]) if v.split("_")[-1].isdigit() else None
 
         if level is None:
+            st_time = time.time()
             var = v
-            x.append(ds[var].isel(time=run_time+lead_time).values)
+            val = ds[var].isel(time=time_index).values
+            en_time = time.time()
+            print(f"Loaded variable: {v} :: Shape: {val.shape} :: Load time: {en_time - st_time} seconds")
+            x.append(val)
         else:
+            st_time = time.time()
             var = "_".join(v.split("_")[:-1])
-            x.append(ds[var].isel(time=run_time+lead_time).sel(level=level).values)
+            # val = ds[var].isel(time=time_index).sel(level=level).values
+            val = ds[var].sel(time=ds.coords["time"][time_index].values, level=level).values
+            en_time = time.time()
+            print(f"Loaded variable: {v} :: Shape: {val.shape} :: Load time: {en_time - st_time} seconds")
+            x.append(val)
 
     return np.stack(x, axis=0)
 
@@ -71,8 +81,9 @@ class MultiLeadtimeDataset(Dataset):
         variables,
         transform,
         list_lead_times,
-        data_freq=1,
-        url_dataset="gs://weatherbench2/datasets/era5/1959-2022-6h-1440x721.zarr"
+        data_freq=6,
+        url_dataset="gs://weatherbench2/datasets/era5/1959-2022-6h-1440x721.zarr",
+        load_data_from_file=True
     ):
         super().__init__()
 
@@ -82,32 +93,73 @@ class MultiLeadtimeDataset(Dataset):
 
         self.variables = variables
         self.transform = transform
-        self.list_lead_times = list_lead_times
-        self.data_freq = data_freq
+        self.list_lead_times = list_lead_times # hours
+        self.data_freq = data_freq # hours
 
         self.ds = load_dataset(url_dataset=url_dataset)
+        self.load_data_from_file = load_data_from_file
 
     def __len__(self):
         raise NotImplementedError
 
     def __getitem__(self, index):
-        st_time = time.time()
-        inp_data = get_data(ds=self.ds, run_time=index, lead_time=0, variables=self.variables)
-        en_time = time.time()
-        print(f"Input data: Shape: {inp_data.shape} :: Load time: {en_time - st_time} seconds")
+        ROOT_DIR = Path(__file__).resolve().parents[2]
+        inp_file_path = os.path.join(ROOT_DIR, "data", "ERA5", f"721x1440_{index}.npy")
+        inp_file_loaded = False
+        if self.load_data_from_file and os.path.exists(inp_file_path):
+            st_time = time.time()
+            inp_data = np.load(inp_file_path)
+            en_time = time.time()
+            print(f"Input data: Shape: {inp_data.shape} :: Load time from local file: {en_time - st_time} seconds")
+            inp_file_loaded = True
+
+        if not inp_file_loaded:
+            st_time = time.time()
+            inp_data = get_data(ds=self.ds, time_index=index, variables=self.variables)
+            en_time = time.time()
+            print(f"Input data: Shape: {inp_data.shape} :: Load time: {en_time - st_time} seconds")
+
+            # Save file for quick load in future
+            os.makedirs(os.path.dirname(inp_file_path), exist_ok=True)
+
+            st_time = time.time()
+            np.save(inp_file_path, inp_data)
+            en_time = time.time()
+            print(f"Save time: {en_time - st_time} seconds")
         
         dict_out = {}
         for lead_time in self.list_lead_times:
-            st_time = time.time()
-            dict_out[lead_time] = get_data(self.ds, run_time=index, lead_time=lead_time, variables=self.variables)
-            en_time = time.time()
-            print(f"Output data for lead time: {lead_time} : Shape: {inp_data.shape} :: Load time: {en_time - st_time} seconds")
+            lead_time_index = index + (lead_time // self.data_freq)
+            print(f"Fetch data for time index: {lead_time_index}")
+            out_file_path = os.path.join(ROOT_DIR, "data", "ERA5", f"721x1440_{lead_time_index}.npy")
+            out_file_loaded = False
+
+            if self.load_data_from_file and os.path.exists(out_file_path):
+                st_time = time.time()
+                out_data = np.load(out_file_path)
+                en_time = time.time()
+                print(f"Output data: Time Index: {lead_time_index} :: Shape: {out_data.shape} :: Load time from local file: {en_time - st_time} seconds")
+                out_file_loaded = True
+
+            if not out_file_loaded:
+                st_time = time.time()
+                out_data = get_data(ds=self.ds, time_index=lead_time_index, variables=self.variables)
+                en_time = time.time()
+                print(f"Output data for lead time: {lead_time} : Shape: {out_data.shape} :: Load time: {en_time - st_time} seconds")
+
+                # Save file for quick load in future
+                st_time = time.time()
+                np.save(out_file_path, out_data)
+                en_time = time.time()
+                print(f"Save time: {en_time - st_time} seconds")
+
+            dict_out[lead_time] = out_data
 
         inp_data = torch.from_numpy(inp_data)
         dict_out = {lead_time: torch.from_numpy(out) for lead_time, out in dict_out.items()}
 
         return (
             self.transform(inp_data),
-            {lead_time: self.self.transform(out) for lead_time, out in dict_out.items()},
+            {lead_time: self.transform(out) for lead_time, out in dict_out.items()},
             self.variables
         )
