@@ -26,7 +26,7 @@ def load_dataset(url_dataset, token="anon", consolidated=True):
 
     return ds
 
-def get_regrid_data(ds, time_index, variables):
+def get_regrid_data(ds, time_index, variables, dtype=np.float32):
     """
     Regrid 0.25 degree resolution to 1.40625 degree
     """
@@ -54,7 +54,7 @@ def get_regrid_data(ds, time_index, variables):
         print(f"Regridding of variable: {var} took {time.time() - st_time} seconds")
         x.append(res_vals)
 
-    return np.stack(x, axis=0)
+    return np.stack(x, axis=0, dtype=dtype)
 
 def get_data(ds, time_index, variables):
     x = []
