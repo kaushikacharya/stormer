@@ -14,6 +14,9 @@ from torch.utils.data import Dataset
 logger = logging.getLogger(__name__)
 
 def load_dataset(url_dataset, token="anon", consolidated=True):
+    """
+    Load dataset
+    """
     # Connect to Google Cloud Storage
     fs = gcsfs.GCSFileSystem(token=token)
     # Create key/value store
@@ -23,7 +26,10 @@ def load_dataset(url_dataset, token="anon", consolidated=True):
 
     return ds
 
-def get_regrid_data(ds, run_time, lead_time, variables):
+def get_regrid_data(ds, time_index, variables):
+    """
+    Regrid 0.25 degree resolution to 1.40625 degree
+    """
     in_grid = {"grid": [0.25, 0.25]}
     dx = 360.0 / 256  # 1.40625
     half_dx = dx / 2.0  # 0.703125
@@ -40,12 +46,12 @@ def get_regrid_data(ds, run_time, lead_time, variables):
         
         if level is None:
             var = v
-            res_vals, _ = regrid(ds[var].isel(time=run_time+lead_time).values, in_grid=in_grid, out_grid=out_grid)
+            res_vals, _ = regrid(ds[var].isel(time=time_index).values, in_grid=in_grid, out_grid=out_grid)
         else:
             var = "_".join(v.split("_")[:-1])
-            res_vals, _ = regrid(ds[var].isel(time=run_time+lead_time).sel(level=level).values, in_grid=in_grid, out_grid=out_grid)
+            res_vals, _ = regrid(ds[var].isel(time=time_index).sel(level=level).values, in_grid=in_grid, out_grid=out_grid)
 
-        logger.info(f"Regridding of variable: {var} took {time.time() - st_time} seconds")
+        print(f"Regridding of variable: {var} took {time.time() - st_time} seconds")
         x.append(res_vals)
 
     return np.stack(x, axis=0)
@@ -103,19 +109,28 @@ class MultiLeadtimeDataset(Dataset):
         raise NotImplementedError
 
     def __getitem__(self, index):
+        flag_regrid_data = True
         ROOT_DIR = Path(__file__).resolve().parents[2]
-        inp_file_path = os.path.join(ROOT_DIR, "data", "ERA5", f"721x1440_{index}.npy")
+        
+        if flag_regrid_data:
+            inp_file_path = os.path.join(ROOT_DIR, "data", "ERA5", f"128x256_{index}.npy")
+        else:
+            inp_file_path = os.path.join(ROOT_DIR, "data", "ERA5", f"721x1440_{index}.npy")
+        
         inp_file_loaded = False
         if self.load_data_from_file and os.path.exists(inp_file_path):
             st_time = time.time()
-            inp_data = np.load(inp_file_path)
+            inp_data = np.load(inp_file_path) # mmap_mode="r"
             en_time = time.time()
             print(f"Input data: Shape: {inp_data.shape} :: Load time from local file: {en_time - st_time} seconds")
             inp_file_loaded = True
 
         if not inp_file_loaded:
             st_time = time.time()
-            inp_data = get_data(ds=self.ds, time_index=index, variables=self.variables)
+            if flag_regrid_data:
+                inp_data = get_regrid_data(ds=self.ds, time_index=index, variables=self.variables)
+            else:
+                inp_data = get_data(ds=self.ds, time_index=index, variables=self.variables)
             en_time = time.time()
             print(f"Input data: Shape: {inp_data.shape} :: Load time: {en_time - st_time} seconds")
 
@@ -131,7 +146,12 @@ class MultiLeadtimeDataset(Dataset):
         for lead_time in self.list_lead_times:
             lead_time_index = index + (lead_time // self.data_freq)
             print(f"Fetch data for time index: {lead_time_index}")
-            out_file_path = os.path.join(ROOT_DIR, "data", "ERA5", f"721x1440_{lead_time_index}.npy")
+            
+            if flag_regrid_data:
+                out_file_path = os.path.join(ROOT_DIR, "data", "ERA5", f"128x256_{lead_time_index}.npy")
+            else:
+                out_file_path = os.path.join(ROOT_DIR, "data", "ERA5", f"721x1440_{lead_time_index}.npy")
+            
             out_file_loaded = False
 
             if self.load_data_from_file and os.path.exists(out_file_path):
@@ -143,7 +163,10 @@ class MultiLeadtimeDataset(Dataset):
 
             if not out_file_loaded:
                 st_time = time.time()
-                out_data = get_data(ds=self.ds, time_index=lead_time_index, variables=self.variables)
+                if flag_regrid_data:
+                    out_data = get_regrid_data(ds=self.ds, time_index=lead_time_index, variables=self.variables)
+                else:
+                    out_data = get_data(ds=self.ds, time_index=lead_time_index, variables=self.variables)
                 en_time = time.time()
                 print(f"Output data for lead time: {lead_time} : Shape: {out_data.shape} :: Load time: {en_time - st_time} seconds")
 
